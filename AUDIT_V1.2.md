@@ -18,7 +18,7 @@
 | SSE 中断或错误可能被误认为完成 | 前端显式处理错误、未完成中断及不同换行形式。见 [`frontend/js/api.js`](frontend/js/api.js) 和前端回归测试。 |
 | 弹窗缺乏足够键盘支持；嵌套资源选择影响原弹窗 | 增加焦点管理、Escape 关闭和关联标签，保留嵌套弹窗状态。见 [`frontend/js/ui.js`](frontend/js/ui.js)、[`frontend/js/views.js`](frontend/js/views.js)。 |
 | 旧冒烟测试可能修改用户正在使用的服务 | 默认入口改用临时应用副本和独立端口；直接运行旧测试需显式指定地址。见 [`tests/run_smoke.py`](tests/run_smoke.py)、[`tests/smoke_test.py`](tests/smoke_test.py)。 |
-| 缺少持续集成及版本信息不一致 | 增加 Windows/Linux 测试矩阵，服务版本更新为 1.2.0。见 [`.github/workflows/test.yml`](.github/workflows/test.yml)、[`backend/main.py`](backend/main.py)。 |
+| 缺少持续集成及版本信息不一致 | 增加 Windows/Linux 测试矩阵，服务版本更新为 1.2.1。见 [`.github/workflows/test.yml`](.github/workflows/test.yml)、[`backend/main.py`](backend/main.py)。 |
 
 ## 剩余限制及建议
 
@@ -28,6 +28,8 @@
 4. **游戏能力**：阶段、行动和胜负仍由法官管理，模型输出不是自动规则裁判；TTS 是占位实现。见 [`backend/tts.py`](backend/tts.py)、[`README.md`](README.md)。
 5. **前端验证**：Node 测试使用模拟环境，不能代替完整浏览器、屏幕阅读器和真实移动设备测试。玩家配置弹窗中上传头像会立即保存，即使随后取消配置仍保留头像。
 6. **供应链和许可**：[`requirements.txt`](requirements.txt) 只列依赖最低版本，没有锁定解析结果；应定期复核升级与兼容性。仓库未附许可证文件，需权利人明确版权和授权后再添加。
+
+V1.2.1 补丁修复了 Windows 英文系统中测试输出中文时的编码错误。
 
 ## 本机验证
 

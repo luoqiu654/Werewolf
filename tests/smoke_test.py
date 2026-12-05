@@ -3,6 +3,10 @@ import base64
 import sys
 import httpx
 
+# CI on Windows may default to a legacy code page even when output is redirected.
+sys.stdout.reconfigure(encoding="utf-8")
+sys.stderr.reconfigure(encoding="utf-8")
+
 if len(sys.argv) != 2:
     raise SystemExit("请使用 python tests/run_smoke.py，或显式提供测试服务地址。")
 BASE = sys.argv[1]

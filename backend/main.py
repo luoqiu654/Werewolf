@@ -27,7 +27,7 @@ SOURCE_TYPES = {"avatar", "background", "music"}
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
 AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".opus"}
 
-app = FastAPI(title="AI 狼人杀平台", version="1.2.0")
+app = FastAPI(title="AI 狼人杀平台", version="1.2.1")
 
 
 @app.middleware("http")
@@ -63,7 +63,7 @@ async def protect_local_api(request: Request, call_next):
 # ---------------------------------------------------------------- 基础
 @app.get("/api/health")
 def health():
-    return {"ok": True, "service": "ai-werewolf", "version": "1.2.0"}
+    return {"ok": True, "service": "ai-werewolf", "version": "1.2.1"}
 
 
 @app.get("/api/decks")
