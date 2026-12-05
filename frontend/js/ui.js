@@ -14,22 +14,50 @@ const UI = {
   /* ---------------- 弹窗 ---------------- */
   modal(title, bodyHtml, opts = {}) {
     const root = document.getElementById('modal-root');
-    root.innerHTML = '';
+    const previous = root.lastElementChild;
+    const previousFocus = document.activeElement;
+    if (previous) { previous.hidden = true; previous.style.display = 'none'; previous.setAttribute('aria-hidden', 'true'); }
     const wrap = document.createElement('div');
     wrap.className = 'modal-backdrop';
     wrap.innerHTML = `
-      <div class="modal" role="dialog">
-        <h2>${UI.esc(title)}
-          <span class="m-close" data-close="1">✕</span>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <h2 id="modal-title">${UI.esc(title)}
+          <button type="button" class="m-close" data-close="1" aria-label="关闭">✕</button>
         </h2>
         <div class="m-body">${bodyHtml}</div>
         ${opts.footer !== undefined ? `<div class="modal-actions">${opts.footer}</div>` : ''}
       </div>`;
-    const close = () => { root.innerHTML = ''; };
+    // Give form labels their native association, including dynamically rendered dialogs.
+    wrap.querySelectorAll('.field').forEach(field => {
+      const label = field.querySelector('label');
+      const control = field.querySelector('input, select, textarea');
+      if (label && control && control.id && !label.htmlFor) label.htmlFor = control.id;
+    });
+    const focusables = () => [...wrap.querySelectorAll('button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]')].filter(el => el.getClientRects().length);
+    const onKey = (e) => {
+      if (root.lastElementChild !== wrap) return;
+      if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+      if (e.key !== 'Tab') return;
+      const els = focusables();
+      if (!els.length) { e.preventDefault(); return; }
+      if (e.shiftKey && document.activeElement === els[0]) { e.preventDefault(); els[els.length - 1].focus(); }
+      else if (!e.shiftKey && document.activeElement === els[els.length - 1]) { e.preventDefault(); els[0].focus(); }
+    };
+    let closed = false;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      document.removeEventListener('keydown', onKey);
+      wrap.remove();
+      opts.onClose?.();
+      if (previous && previous.isConnected) { previous.hidden = false; previous.style.display = ''; previous.removeAttribute('aria-hidden'); }
+      if (previousFocus && previousFocus.isConnected) previousFocus.focus();
+    };
     wrap.querySelector('[data-close]')?.addEventListener('click', close);
     wrap.addEventListener('mousedown', (e) => { if (e.target === wrap) close(); });
-    opts.onClose && (wrap._onClose = opts.onClose);
     root.appendChild(wrap);
+    document.addEventListener('keydown', onKey);
+    focusables()[0]?.focus();
     return {
       el: wrap,
       body: wrap.querySelector('.m-body'),

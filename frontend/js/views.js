@@ -4,11 +4,20 @@ const Views = {
   _speaking: false,      // 是否正在生成发言
   _streamText: '',       // 当前流式文本
   _selectedRole: null,   // 点击选中的待发牌角色
+  _navigation: 0,        // 屏蔽已经离开的页面所发出的异步结果
 
   /* ================================ 首页 ================================ */
   async home() {
+    const navigation = ++this._navigation;
     Store.route = 'home';
-    try { await Store.refreshSessions(); } catch (e) { UI.toast('加载会话失败：' + e.message, 'error'); }
+    try {
+      const data = await API.get('/api/sessions');
+      if (navigation !== this._navigation) return;
+      Store.sessions = data.sessions || [];
+    } catch (e) {
+      if (navigation !== this._navigation) return;
+      UI.toast('加载会话失败：' + e.message, 'error');
+    }
     const opts = Store.presets.map(p =>
       `<option value="${p.id}">${UI.esc(p.name)}</option>`).join('');
 
@@ -19,8 +28,8 @@ const Views = {
           <p>法官（你）发牌、主持。点击玩家头像配置 AI，点击「发言」让 AI 开口。</p>
         </div>
         <div class="home-bar">
-          <input id="new-name" placeholder="对局名称，例如：镜隐迷踪·首局" maxlength="40">
-          <select id="new-deck">${opts}</select>
+          <input id="new-name" aria-label="对局名称" placeholder="对局名称，例如：镜隐迷踪·首局" maxlength="40">
+          <select id="new-deck" aria-label="选择牌组">${opts}</select>
           <button class="btn gold" id="btn-create">开新对局</button>
           <button class="btn ghost" id="btn-appearance-home" title="背景图 / 背景音乐">外观</button>
         </div>
@@ -33,6 +42,7 @@ const Views = {
       const deckId = document.getElementById('new-deck').value;
       try {
         const s = await Store.createSession(name, deckId);
+        if (navigation !== this._navigation) return;
         location.hash = `#/room/${s.id}`;
       } catch (e) { UI.toast('创建失败：' + e.message, 'error'); }
     });
@@ -46,7 +56,7 @@ const Views = {
       if (act === 'open') { location.hash = `#/room/${id}`; return; }
       if (act === 'del') {
         if (!confirm('确定删除这个对局吗？所有配置和记录都会被移除。')) return;
-        Store.deleteSession(id).then(() => Views.home()).catch(err => UI.toast('删除失败：' + err.message, 'error'));
+        Store.deleteSession(id).then(() => { if (navigation === this._navigation) Views.home(); }).catch(err => UI.toast('删除失败：' + err.message, 'error'));
       }
     });
   },
@@ -81,9 +91,17 @@ const Views = {
 
   /* ================================ 对局房间 ================================ */
   async room(id) {
+    const navigation = ++this._navigation;
     Store.route = 'room';
-    try { await Store.openSession(id); }
-    catch (e) { location.hash = '#/home'; UI.toast('对局不存在或已删除', 'error'); return; }
+    try {
+      const session = await API.get(`/api/sessions/${encodeURIComponent(id)}`);
+      if (navigation !== this._navigation) return;
+      Store.sessionId = id;
+      Store.session = session;
+    } catch (e) {
+      if (navigation !== this._navigation) return;
+      location.hash = '#/home'; UI.toast('对局不存在或已删除', 'error'); return;
+    }
     this._selectedRole = null;
     this._speaking = false;
 
@@ -93,8 +111,8 @@ const Views = {
           <button class="btn ghost" id="btn-home">← 对局列表</button>
           <div class="tb-title"><h1 id="session-name"></h1><span class="deck-tag" id="deck-name"></span></div>
           <div class="tb-phase">
-            <select id="phase-select"></select>
-            <input id="phase-note" placeholder="阶段备注（可选）" maxlength="200">
+            <select id="phase-select" aria-label="对局阶段"></select>
+            <input id="phase-note" aria-label="阶段备注" placeholder="阶段备注（可选）" maxlength="200">
             <button class="btn gold sm" id="phase-apply">应用</button>
           </div>
           <div class="tb-actions">
@@ -126,7 +144,7 @@ const Views = {
             </div>
             <div class="csec">
               <div class="csec-title">法官指令</div>
-              <textarea id="judge-instruction" placeholder="给 AI 的额外指令（可选）。例如：3号查杀了你，请回应；今晚刀 7 号…"></textarea>
+              <textarea id="judge-instruction" aria-label="法官指令" placeholder="给 AI 的额外指令（可选）。例如：3号查杀了你，请回应；今晚刀 7 号…"></textarea>
               <button class="btn sm" id="btn-announce">发布公告</button>
             </div>
           </div>
@@ -212,10 +230,13 @@ const Views = {
     const table = document.getElementById('table');
     // 点击头像 → 打开玩家配置（用户核心需求）
     table.addEventListener('click', (e) => {
+      if (e.target.closest('.seat-menu, .seat-menu-toggle')) return;
       const avatarBtn = e.target.closest('.avatar-btn');
       if (avatarBtn) {
         const seatEl = avatarBtn.closest('.seat');
-        this._openPlayerConfig(parseInt(seatEl.dataset.seat, 10));
+        const seat = parseInt(seatEl.dataset.seat, 10);
+        if (this._selectedRole) this._dealTo(seat, this._selectedRole);
+        else this._openPlayerConfig(seat);
         return;
       }
       // 点击座位其它区域：若已选中某张牌则发牌
@@ -245,6 +266,18 @@ const Views = {
     });
     // 座位操作菜单
     table.addEventListener('click', (e) => {
+      const toggle = e.target.closest('.seat-menu-toggle');
+      if (toggle) {
+        const seatEl = toggle.closest('.seat');
+        const open = !seatEl.classList.contains('menu-open');
+        table.querySelectorAll('.seat.menu-open').forEach(el => {
+          el.classList.remove('menu-open');
+          el.querySelector('.seat-menu-toggle')?.setAttribute('aria-expanded', 'false');
+        });
+        seatEl.classList.toggle('menu-open', open);
+        toggle.setAttribute('aria-expanded', String(open));
+        return;
+      }
       const btn = e.target.closest('.sm-btn');
       if (!btn) return;
       const seatEl = btn.closest('.seat');
@@ -269,7 +302,8 @@ const Views = {
     const table = document.getElementById('table');
     const s = Store.session;
     table.querySelectorAll('.seat').forEach(n => n.remove());
-    for (const p of s.players) {
+    const playerCount = Store.buildFullDeck().length || s.players.length;
+    for (const p of s.players.filter(player => player.seat <= playerCount)) {
       const dealt = s.dealt[String(p.seat)];
       const role = dealt ? Store.roles[dealt] : null;
       const chip = role
@@ -280,9 +314,10 @@ const Views = {
       div.dataset.seat = p.seat;
       div.innerHTML = `
         <div class="seat-inner">
-          <div class="avatar-btn" title="点击配置 ${UI.esc(p.name)}">${UI.avatarHtml(p.avatar)}</div>
+          <button type="button" class="avatar-btn" aria-label="${UI.esc(p.name)}：配置或发牌" title="点击配置 ${UI.esc(p.name)}">${UI.avatarHtml(p.avatar)}</button>
           ${chip}
           <div class="seat-name">${UI.esc(p.name)}</div>
+          <button type="button" class="seat-menu-toggle" aria-expanded="false" aria-label="${UI.esc(p.name)}的操作">操作</button>
           <div class="seat-menu">
             <button class="sm-btn" data-act="speak">发言</button>
             <button class="sm-btn" data-act="sheriff">竞选</button>
@@ -304,10 +339,10 @@ const Views = {
     const w = table.clientWidth, h = table.clientHeight;
     if (!w || !h) return;
     const rx = Math.max(w / 2 - 96, 70);
-    const ry = Math.max(h / 2 - 86, 46);
+    const ry = Math.max(h / 2 - 74, 46);
     const cx = w / 2, cy = h / 2;
     table.querySelectorAll('.seat').forEach((seatEl, i) => {
-      const ang = (i / 12) * Math.PI * 2 - Math.PI / 2;
+      const ang = (i / table.querySelectorAll('.seat').length) * Math.PI * 2 - Math.PI / 2;
       seatEl.style.left = (cx + rx * Math.cos(ang)) + 'px';
       seatEl.style.top = (cy + ry * Math.sin(ang)) + 'px';
     });
@@ -320,23 +355,23 @@ const Views = {
     const remaining = Store.remainingCards();
     const full = Store.buildFullDeck();
     const counts = {};
-    for (const r of full) counts[r] = (counts[r] || 0) + 1;
+    for (const r of remaining) counts[r] = (counts[r] || 0) + 1;
     document.getElementById('deck-count').textContent = `剩余 ${remaining.length} 张`;
 
-    tray.innerHTML = full.map((r, idx) => {
+    tray.innerHTML = [...new Set(full)].map((r, idx) => {
       const meta = Store.roles[r];
       const left = counts[r] || 0;
       const used = left === 0;
       const selected = this._selectedRole === r;
       return `
-        <div class="deck-card ${used ? 'used' : ''} ${selected ? 'selected' : ''}"
+        <button type="button" class="deck-card ${used ? 'used' : ''} ${selected ? 'selected' : ''}" aria-pressed="${selected}" ${used ? 'disabled' : ''}
              draggable="${used ? 'false' : 'true'}"
              data-role="${r}" data-idx="${idx}"
              style="${used ? 'opacity:.35' : ''}">
           <div class="d-color-bar" style="background:${meta.color}"></div>
           <span class="d-name" style="color:${meta.color}">${UI.esc(meta.name)}</span>
           <span class="d-num">×${left}</span>
-        </div>`;
+        </button>`;
     }).join('');
 
     tray.querySelectorAll('.deck-card').forEach(card => {
@@ -348,6 +383,7 @@ const Views = {
         if (card.dataset.role && !card.classList.contains('used')) {
           this._selectedRole = this._selectedRole === card.dataset.role ? null : card.dataset.role;
           this.renderDeck();
+          tray.querySelector(`.deck-card[data-idx="${card.dataset.idx}"]`)?.focus();
         }
       });
     });
@@ -416,6 +452,8 @@ const Views = {
   async _speak(seat, actionType) {
     if (this._speaking) { UI.toast('有发言正在生成，请稍候', 'error'); return; }
     const s = Store.session;
+    const navigation = this._navigation;
+    const isActive = () => this._navigation === navigation && Store.route === 'room' && Store.sessionId === s.id;
     if (!s.dealt[String(seat)]) { UI.toast(`${seat} 号还没发牌，先在牌堆发牌`, 'error'); return; }
     const cfg = Store.effectiveLlm(seat);
     if (!cfg.base) {
@@ -435,23 +473,27 @@ const Views = {
       await API.streamSpeak(`/api/sessions/${s.id}/speak`, {
         seat, action_type: actionType, instruction: instruction || null,
       }, {
-        onDelta: (d) => { this._setStreamText(entry, entry._buf = (entry._buf || '') + d); },
+        onDelta: (d) => { if (isActive()) this._setStreamText(entry, entry._buf = (entry._buf || '') + d); },
         onError: (msg) => {
+          if (!isActive()) return;
           entry.querySelector('.log-text').textContent = '【生成失败】' + msg;
           entry.classList.add('error');
         },
         onDone: async (text) => {
-          await Store.openSession(s.id);
+          const session = await API.get(`/api/sessions/${encodeURIComponent(s.id)}`);
+          if (!isActive()) return;
+          Store.session = session;
           this.renderFeed();
           this.renderDeck();
         },
       });
     } catch (e) {
+      if (!isActive()) return;
       entry.querySelector('.log-text').textContent = '【调用失败】' + e.message;
       entry.classList.add('error');
       UI.toast('发言失败：' + e.message, 'error', 5000);
     } finally {
-      this._speaking = false;
+      if (isActive()) this._speaking = false;
       seatEl?.classList.remove('speaking');
     }
   },
@@ -471,7 +513,7 @@ const Views = {
       <div class="field">
         <label>AI 头像（点击选择预设 / 从资源库选 / 上传图片 / 填图片地址）</label>
         <div class="avatar-grid" id="avatar-grid">${Array.from({ length: 12 }, (_, i) => `
-          <div class="avatar-opt ${p.avatar === `preset:${i}` ? 'selected' : ''}" data-pre="${i}">${UI.avatarHtml(`preset:${i}`)}</div>`).join('')}
+          <button type="button" class="avatar-opt ${p.avatar === `preset:${i}` ? 'selected' : ''}" data-pre="${i}" aria-label="预设头像 ${i + 1}">${UI.avatarHtml(`preset:${i}`)}</button>`).join('')}
         </div>
         <div style="display:flex;gap:8px;margin-bottom:8px">
           <button class="btn sm" id="avatar-from-lib">从资源库选</button>
@@ -488,7 +530,8 @@ const Views = {
         ${inherit ? `<div class="inherit-note">当前继承会话默认：${UI.esc(s.settings.llm_base)}</div>` : ''}
       </div>
       <div class="field"><label>API Key（本地模型可留空）</label>
-        <input id="cfg-key" type="password" placeholder="sk-… / 留空" value="${UI.esc(p.api_key)}"></div>
+        <input id="cfg-key" type="password" placeholder="sk-… / 留空" value="${UI.esc(p.api_key)}">
+        <div class="hint">留空时，仅当座位地址为空或与全局地址相同（忽略末尾 /v1 和斜杠）才继承全局 Key。</div></div>
       <div class="field"><label>模型名</label>
         <input id="cfg-model" placeholder="本地模型如 qwen2.5:7b" value="${UI.esc(p.model)}"></div>
       <div class="field"><label>备注</label>
@@ -512,6 +555,7 @@ const Views = {
       opt.addEventListener('click', () => {
         m.el.querySelectorAll('.avatar-opt').forEach(o => o.classList.remove('selected'));
         opt.classList.add('selected');
+        m.el.querySelector('#avatar-url').value = '';
       });
     });
     m.el.querySelector('#avatar-from-lib').addEventListener('click', () => {
@@ -519,11 +563,8 @@ const Views = {
         title: '从资源库选头像',
         onPick: async (url) => {
           if (!url) return;
-          try {
-            await Store.updatePlayer(seat, { avatar: url });
-            this.renderSeats();
-            UI.toast(`${seat} 号头像已更新`, 'ok');
-          } catch (e) { UI.toast('保存失败：' + e.message, 'error'); }
+          m.el.querySelector('#avatar-url').value = url;
+          m.el.querySelectorAll('.avatar-opt').forEach(o => o.classList.remove('selected'));
         },
       });
     });
@@ -535,7 +576,8 @@ const Views = {
         await Store.uploadAvatar(seat, file);
         UI.toast('头像已更新', 'ok');
         this.renderSeats();
-        m.close();
+        m.el.querySelector('#avatar-url').value = Store.session.players.find(p => p.seat === seat)?.avatar || '';
+        m.el.querySelectorAll('.avatar-opt').forEach(o => o.classList.remove('selected'));
       } catch (err) { UI.toast('头像上传失败：' + err.message, 'error'); }
     });
     m.el.querySelector('#cfg-cancel').addEventListener('click', m.close);
@@ -628,7 +670,11 @@ const Views = {
   /* ---------------- 通用资源选择器（头像 / 背景图 / 音乐） ---------------- */
   async _openResourcePicker(type, opts = {}) {
     const titleMap = { avatar: '从资源库选头像', background: '选择背景图片', music: '选择背景音乐' };
-    const m = UI.modal(opts.title || titleMap[type] || '选择资源', '<div class="res-loading">加载中…</div>', { footer: '' });
+    let m;
+    m = UI.modal(opts.title || titleMap[type] || '选择资源', '<div class="res-loading">加载中…</div>', {
+      footer: '',
+      onClose: () => m.el.querySelectorAll('.res-music-item').forEach(el => el._preview?.pause()),
+    });
 
     let files = [];
     try { files = await Resources.list(type); }
@@ -644,22 +690,22 @@ const Views = {
       body = `<div class="res-empty">
         <p>资源库为空。</p>
         <p>把 ${typeLabel} 文件放到以下目录后刷新：</p>
-        <p><code>D:\\Projects-2\\Werewolf\\sources\\${type}\\</code></p>
+        <p><code>sources/${type}/</code></p>
         <p style="margin-top:8px;font-size:11px;color:var(--text-faint)">${extHint}</p>
         <button class="btn sm" id="res-refresh" style="margin-top:14px">刷新列表</button>
       </div>`;
     } else if (type === 'music') {
       body = `<div class="res-list">${files.map(f => `
-        <div class="res-music-item" data-url="${UI.esc(f.url)}" data-name="${UI.esc(f.name)}">
+        <div class="res-music-item" role="button" tabindex="0" data-url="${UI.esc(f.url)}" data-name="${UI.esc(f.name)}">
           <span class="res-music-name">${UI.esc(f.name)}</span>
           <span class="res-music-size">${(f.size / 1024).toFixed(0)} KB</span>
           <button class="btn sm res-preview">试听</button>
         </div>`).join('')}</div>`;
     } else {
       body = `<div class="res-grid">${files.map(f => `
-        <div class="res-img-item" data-url="${UI.esc(f.url)}" data-name="${UI.esc(f.name)}" title="${UI.esc(f.name)}">
+        <button type="button" class="res-img-item" data-url="${UI.esc(f.url)}" data-name="${UI.esc(f.name)}" title="${UI.esc(f.name)}">
           <img src="${UI.esc(f.url)}" alt="${UI.esc(f.name)}" loading="lazy">
-        </div>`).join('')}</div>`;
+        </button>`).join('')}</div>`;
     }
 
     const footer = opts.allowClear
@@ -680,6 +726,7 @@ const Views = {
     });
     // 音乐：点击选中，试听按钮单独处理
     m.el.querySelectorAll('.res-music-item').forEach(el => {
+      el.addEventListener('keydown', e => { if (e.target === el && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); el.click(); } });
       el.addEventListener('click', (e) => {
         if (e.target.closest('.res-preview')) return;
         opts.onPick?.(el.dataset.url, el.dataset.name);
@@ -765,7 +812,7 @@ const Views = {
           if (url) {
             Resources.setBackground(url);
             UI.toast('背景已更换', 'ok');
-            setTimeout(() => this._openAppearance(), 60);
+            refresh();
           }
         },
       });
@@ -773,7 +820,7 @@ const Views = {
     m.el.querySelector('#btn-clear-bg').addEventListener('click', () => {
       Resources.setBackground('');
       UI.toast('已恢复默认背景', 'ok');
-      this._openAppearance();
+      refresh();
     });
     m.el.querySelector('#btn-pick-music').addEventListener('click', () => {
       this._openResourcePicker('music', {
@@ -782,7 +829,7 @@ const Views = {
           if (url) {
             Resources.setMusic(url);
             UI.toast('音乐已设置并播放', 'ok');
-            setTimeout(() => this._openAppearance(), 60);
+            refresh();
           }
         },
       });
@@ -793,7 +840,7 @@ const Views = {
     });
     m.el.querySelector('#btn-clear-music').addEventListener('click', () => {
       Resources.setMusic('');
-      this._openAppearance();
+      refresh();
     });
     m.el.querySelector('#music-vol').addEventListener('input', (e) => {
       const v = parseInt(e.target.value, 10) / 100;

@@ -18,9 +18,16 @@ const Store = {
     this.sessions = d.sessions || [];
   },
 
-  async openSession(id) {
-    this.sessionId = id;
-    this.session = await API.get(`/api/sessions/${id}`);
+  // Do not let an old room request replace state after the user navigates away.
+  async _applyRoomRequest(request) {
+    const id = this.sessionId;
+    const navigation = Views._navigation;
+    const result = await request(id);
+    if (this.route !== 'room' || this.sessionId !== id || Views._navigation !== navigation) {
+      throw new Error('对局已切换，请返回原对局查看结果');
+    }
+    this.session = result;
+    return result;
   },
 
   async createSession(name, deckId) {
@@ -32,50 +39,55 @@ const Store = {
   },
 
   async updatePlayer(seat, body) {
-    this.session = await API.put(`/api/sessions/${this.sessionId}/players/${seat}`, body);
+    return this._applyRoomRequest(id => API.put(`/api/sessions/${id}/players/${seat}`, body));
   },
 
   async uploadAvatar(seat, file) {
-    const d = await API.uploadAvatar(`/api/sessions/${this.sessionId}/players/${seat}/avatar`, file);
-    await this.openSession(this.sessionId);
-    return d;
+    let upload;
+    await this._applyRoomRequest(async id => {
+      upload = await API.uploadAvatar(`/api/sessions/${id}/players/${seat}/avatar`, file);
+      return API.get(`/api/sessions/${id}`);
+    });
+    return upload;
   },
 
   async deal(seat, roleId) {
-    this.session = await API.post(`/api/sessions/${this.sessionId}/deal`, { seat, role_id: roleId });
+    return this._applyRoomRequest(id => API.post(`/api/sessions/${id}/deal`, { seat, role_id: roleId }));
   },
 
   async dealRandom() {
-    this.session = await API.post(`/api/sessions/${this.sessionId}/deal/random`, {});
+    return this._applyRoomRequest(id => API.post(`/api/sessions/${id}/deal/random`, {}));
   },
 
   async dealReset() {
-    this.session = await API.post(`/api/sessions/${this.sessionId}/deal/reset`, {});
+    return this._applyRoomRequest(id => API.post(`/api/sessions/${id}/deal/reset`, {}));
   },
 
   async setPhase(label, note) {
-    this.session = await API.put(`/api/sessions/${this.sessionId}`, { phase: { label, note } });
+    return this._applyRoomRequest(id => API.put(`/api/sessions/${id}`, { phase: { label, note } }));
   },
 
   async updateSettings(patch) {
-    this.session = await API.put(`/api/sessions/${this.sessionId}`, { settings: patch });
+    return this._applyRoomRequest(id => API.put(`/api/sessions/${id}`, { settings: patch }));
   },
 
   async addLog(text) {
-    this.session = await API.post(`/api/sessions/${this.sessionId}/log`, { type: 'announce', text });
+    return this._applyRoomRequest(id => API.post(`/api/sessions/${id}/log`, { type: 'announce', text }));
   },
 
   async clearLog() {
-    this.session = await API.del(`/api/sessions/${this.sessionId}/log`);
+    return this._applyRoomRequest(id => API.del(`/api/sessions/${id}/log`));
   },
 
   /** 该座位当前实际生效的 LLM 配置（座位自配优先，否则继承会话默认） */
   effectiveLlm(seat) {
     const p = this.session?.players?.find(x => x.seat === seat) || {};
     const st = this.session?.settings || {};
+    const comparableBase = value => (value || '').replace(/\/+$/, '').replace(/\/v1$/, '');
+    const mayInheritKey = !p.api_base || comparableBase(p.api_base) === comparableBase(st.llm_base);
     return {
       base: p.api_base || st.llm_base || '',
-      key: p.api_key || st.llm_key || '',
+      key: p.api_key || (mayInheritKey ? st.llm_key : '') || '',
       model: p.model || st.llm_model || '',
     };
   },

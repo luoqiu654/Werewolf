@@ -28,3 +28,6 @@ desktop.ini
 # 环境变量
 .env
 .env.local
+
+# Hallmark 临时截图与检查记录
+.hallmark/

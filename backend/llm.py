@@ -39,7 +39,10 @@ def build_messages(s: dict, seat: int, action_type: str, instruction: str | None
     rule_text = BOARD_RULES.get(s["deck_id"], meta.get("desc", ""))
 
     # 最近记录（供 AI 了解场上局势）
-    recent = s["log"][-14:]
+    # Night actions are private to their actor. Never pass another player's
+    # private action to the model, even when it appears in the judge's log.
+    recent = [e for e in s["log"]
+              if e.get("action_type") != "night" or e.get("seat") == seat][-14:]
     lines = []
     for e in recent:
         who = e.get("seat_name") or (f"{e['seat']}号" if e.get("seat") else "法官")
@@ -74,9 +77,16 @@ def build_messages(s: dict, seat: int, action_type: str, instruction: str | None
     ]
 
 
+def chat_url(base_url: str):
+    base = base_url.rstrip("/")
+    if base.endswith("/v1"):
+        base = base[:-3]
+    return base + "/v1/chat/completions"
+
+
 async def stream_chat(base_url: str, api_key: str, model: str, messages: list):
     """流式调用 OpenAI 兼容 chat/completions，逐段 yield 文本。"""
-    url = base_url.rstrip("/").rstrip("/v1") + "/v1/chat/completions"
+    url = chat_url(base_url)
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"

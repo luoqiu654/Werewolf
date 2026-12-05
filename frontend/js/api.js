@@ -59,27 +59,40 @@ const API = {
       try { const j = await resp.json(); if (j.detail) detail = j.detail; } catch (e) { /* ignore */ }
       throw new Error(detail);
     }
+    if (!resp.body) throw new Error('响应不支持流式读取');
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
-    let buf = '';
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      let idx;
-      while ((idx = buf.indexOf('\n\n')) >= 0) {
-        const msg = buf.slice(0, idx);
-        buf = buf.slice(idx + 2);
-        for (const line of msg.split('\n')) {
-          if (!line.startsWith('data:')) continue;
-          try {
-            const obj = JSON.parse(line.slice(5).trim());
-            if (obj.delta) handlers.onDelta?.(obj.delta);
-            if (obj.error) handlers.onError?.(obj.error);
-            if (obj.done) handlers.onDone?.(obj.text || '');
-          } catch (e) { /* ignore malformed chunk */ }
+    let buf = '', completed = false, failed = false;
+    const processEvent = async (message) => {
+      const data = message.split(/\r?\n/).filter(line => line.startsWith('data:'))
+        .map(line => line.slice(5).trimStart()).join('\n');
+      if (!data) return;
+      let obj;
+      try { obj = JSON.parse(data); }
+      catch (e) { throw new Error('收到无效的流式响应'); }
+      if (obj.delta && !failed) await handlers.onDelta?.(obj.delta);
+      if (obj.error) { failed = true; await handlers.onError?.(obj.error); }
+      if (obj.done) {
+        completed = true;
+        if (!failed) await handlers.onDone?.(obj.text || '');
+      }
+    };
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) { buf += decoder.decode(); break; }
+        buf += decoder.decode(value, { stream: true });
+        let match;
+        while ((match = /\r?\n\r?\n/.exec(buf))) {
+          const message = buf.slice(0, match.index);
+          buf = buf.slice(match.index + match[0].length);
+          await processEvent(message);
         }
       }
+      if (buf.trim()) await processEvent(buf);
+      if (!completed && !failed) throw new Error('连接已中断，发言未完成');
+    } finally {
+      reader.releaseLock();
     }
   },
 };

@@ -6,8 +6,9 @@
 import json
 import time
 import os
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi import FastAPI, HTTPException, UploadFile, File, Request
 from fastapi.responses import StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -26,13 +27,43 @@ SOURCE_TYPES = {"avatar", "background", "music"}
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
 AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".opus"}
 
-app = FastAPI(title="AI 狼人杀平台", version="0.1.0")
+app = FastAPI(title="AI 狼人杀平台", version="1.2.0")
+
+
+@app.middleware("http")
+async def protect_local_api(request: Request, call_next):
+    """Guard local APIs from browser cross-origin requests and DNS rebinding."""
+    if request.url.path.startswith("/api/"):
+        host = request.headers.get("host", "")
+        try:
+            parsed_host = urlsplit("http://" + host)
+            allowed_host = (parsed_host.hostname in {"localhost", "127.0.0.1", "::1"}
+                            and not parsed_host.username and not parsed_host.password
+                            and not parsed_host.path and not parsed_host.query
+                            and not parsed_host.fragment)
+            # Accessing .port also validates a malformed port.
+            parsed_host.port
+        except ValueError:
+            allowed_host = False
+        if not allowed_host:
+            return JSONResponse({"detail": "仅允许通过本机地址访问 API"}, status_code=403)
+        origin = request.headers.get("origin")
+        if origin and request.method not in {"GET", "HEAD", "OPTIONS"}:
+            expected = f"{request.url.scheme}://{host}"
+            if origin.lower() != expected.lower():
+                return JSONResponse({"detail": "不允许跨来源修改本机数据"}, status_code=403)
+    response = await call_next(request)
+    if request.url.path.startswith("/avatars/"):
+        # Protect existing uploads too, including SVGs from earlier versions.
+        response.headers["Content-Security-Policy"] = "sandbox"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 # ---------------------------------------------------------------- 基础
 @app.get("/api/health")
 def health():
-    return {"ok": True, "service": "ai-werewolf", "version": "0.1.0"}
+    return {"ok": True, "service": "ai-werewolf", "version": "1.2.0"}
 
 
 @app.get("/api/decks")
@@ -96,6 +127,7 @@ def get_session(sid: str):
 
 
 @app.delete("/api/sessions/{sid}")
+@storage.locked_session
 def delete_session(sid: str):
     if not storage.get_session(sid):
         raise HTTPException(404, "对局不存在")
@@ -104,6 +136,7 @@ def delete_session(sid: str):
 
 
 @app.put("/api/sessions/{sid}")
+@storage.locked_session
 def update_session(sid: str, body: dict):
     """更新会话级信息：阶段 / 名称 / 会话默认 LLM 与语音配置。"""
     s = storage.get_session(sid)
@@ -128,11 +161,12 @@ def update_session(sid: str, body: dict):
 
 # ---------------------------------------------------------------- 玩家配置
 @app.put("/api/sessions/{sid}/players/{seat}")
+@storage.locked_session
 def update_player(sid: str, seat: int, body: PlayerUpdate):
     s = storage.get_session(sid)
     if not s:
         raise HTTPException(404, "对局不存在")
-    p = next((x for x in s["players"] if x["seat"] == seat), None)
+    p = next((x for x in s["players"] if x["seat"] == seat and seat <= len(build_deck(s["deck_id"]))), None)
     if not p:
         raise HTTPException(404, "座位不存在")
     upd = body.model_dump(exclude_unset=True)
@@ -145,17 +179,22 @@ def update_player(sid: str, seat: int, body: PlayerUpdate):
 
 @app.post("/api/sessions/{sid}/players/{seat}/avatar")
 async def upload_avatar(sid: str, seat: int, file: UploadFile = File(...)):
-    s = storage.get_session(sid)
-    if not s:
-        raise HTTPException(404, "对局不存在")
-    data = await file.read()
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    if ext not in {".png", ".jpg", ".jpeg", ".gif", ".webp"}:
+        raise HTTPException(400, "头像仅支持 PNG、JPEG、GIF 和 WebP")
+    data = await file.read(2 * 1024 * 1024 + 1)
     if len(data) > 2 * 1024 * 1024:
         raise HTTPException(400, "头像文件不能超过 2MB")
     if not data:
         raise HTTPException(400, "空文件")
-    url = storage.save_avatar(sid, seat, file.filename or "avatar.png", data)
-    p = next((x for x in s["players"] if x["seat"] == seat), None)
-    if p:
+    with storage.session_lock(sid):
+        s = storage.get_session(sid)
+        if not s:
+            raise HTTPException(404, "对局不存在")
+        p = next((x for x in s["players"] if x["seat"] == seat and seat <= len(build_deck(s["deck_id"]))), None)
+        if not p:
+            raise HTTPException(404, "座位不存在")
+        url = storage.save_avatar(sid, seat, file.filename or "avatar.png", data)
         p["avatar"] = url
         storage.save_session(s)
     return {"avatar": url}
@@ -163,12 +202,13 @@ async def upload_avatar(sid: str, seat: int, file: UploadFile = File(...)):
 
 # ---------------------------------------------------------------- 发牌
 @app.post("/api/sessions/{sid}/deal")
+@storage.locked_session
 def deal(sid: str, body: DealRequest):
     s = storage.get_session(sid)
     if not s:
         raise HTTPException(404, "对局不存在")
     seat = body.seat
-    if not (1 <= seat <= 12):
+    if not (1 <= seat <= len(build_deck(s["deck_id"]))):
         raise HTTPException(400, "座位号非法")
     dealt = s["dealt"]  # seat(str) -> role_id
     if body.role_id is None:
@@ -190,6 +230,7 @@ def deal(sid: str, body: DealRequest):
 
 
 @app.post("/api/sessions/{sid}/deal/random")
+@storage.locked_session
 def deal_random(sid: str):
     s = storage.get_session(sid)
     if not s:
@@ -203,6 +244,7 @@ def deal_random(sid: str):
 
 
 @app.post("/api/sessions/{sid}/deal/reset")
+@storage.locked_session
 def deal_reset(sid: str):
     s = storage.get_session(sid)
     if not s:
@@ -214,6 +256,7 @@ def deal_reset(sid: str):
 
 # ---------------------------------------------------------------- 记录
 @app.post("/api/sessions/{sid}/log")
+@storage.locked_session
 def add_log(sid: str, body: LogEntryCreate):
     s = storage.get_session(sid)
     if not s:
@@ -229,6 +272,7 @@ def add_log(sid: str, body: LogEntryCreate):
 
 
 @app.delete("/api/sessions/{sid}/log")
+@storage.locked_session
 def clear_log(sid: str):
     s = storage.get_session(sid)
     if not s:
@@ -244,7 +288,7 @@ async def speak(sid: str, body: SpeakRequest):
     s = storage.get_session(sid)
     if not s:
         raise HTTPException(404, "对局不存在")
-    if not (1 <= body.seat <= 12):
+    if not (1 <= body.seat <= len(build_deck(s["deck_id"]))):
         raise HTTPException(400, "座位号非法")
     if body.action_type not in ACTION_TYPES:
         raise HTTPException(400, f"非法行动类型：{body.action_type}")
@@ -276,7 +320,7 @@ async def speak(sid: str, body: SpeakRequest):
                 "action_type": body.action_type, "badge": badge,
                 "text": text,
             }
-            storage.append_log(s, entry)
+            storage.append_log_current(sid, entry)
             yield f"data: {json.dumps({'done': True, 'text': text}, ensure_ascii=False)}\n\n"
         except LLMError as e:
             yield f"data: {json.dumps({'error': str(e)}, ensure_ascii=False)}\n\n"

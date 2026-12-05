@@ -1,8 +1,11 @@
-"""冒烟测试：端到端验证核心 API 流程。用法：python tests/smoke_test.py [base_url]"""
+"""对指定的测试服务执行 API 冒烟测试；推荐使用 run_smoke.py 隔离运行。"""
+import base64
 import sys
 import httpx
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:21345"
+if len(sys.argv) != 2:
+    raise SystemExit("请使用 python tests/run_smoke.py，或显式提供测试服务地址。")
+BASE = sys.argv[1]
 c = httpx.Client(base_url=BASE, timeout=30)
 
 
@@ -63,14 +66,14 @@ r = c.post(f"/api/sessions/{s2['id']}/speak", json={"seat": 1, "action_type": "s
 check("speak without api -> 400", r.status_code == 400, r.text[:80])
 
 # 10. 未发牌座位发言 → 400
-r = c.post(f"/api/sessions/{s['id']}/speak", json={"seat": 1, "action_type": "speak"})
-# 此时 1 号有牌但无 api；先清掉它的配置再测"未发牌"分支
+# 新建尚未发牌的对局，避免调用外部 LLM。
 s2b = c.post("/api/sessions", json={"name": "临时局2", "deck_id": "standard9"}).json()
 r = c.post(f"/api/sessions/{s2b['id']}/speak", json={"seat": 1, "action_type": "speak"})
 check("speak without deal -> 400", r.status_code == 400 and "发牌" in r.text)
 
 # 11. 头像上传
-files = {"file": ("avatar.png", b"\x89PNG\r\n\x1a\n" + b"0" * 64, "image/png")}
+png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aWQAAAAASUVORK5CYII=")
+files = {"file": ("avatar.png", png, "image/png")}
 r = c.post(f"/api/sessions/{s['id']}/players/3/avatar", files=files)
 check("avatar upload", r.status_code == 200 and r.json()["avatar"].startswith("/avatars/"))
 
